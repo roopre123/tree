@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D ASCII 크리스마스 트리</title>
+<meta name="claude:search" content="A full-screen animated 3D ASCII Christmas tree drawn in coloured monospace characters on a black background. The tree grows from the bottom up, gets ornaments, a yellow ribbon wrapping upward and a star, then keeps rotating while snow falls across the whole window. Ends with a Merry Christmas message and a handle line. Similar to a terminal ASCII art animation.">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hint {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #6a6a7a;
+    transition: opacity 1.2s; pointer-events: none; white-space: nowrap;
+  }
+  @media (prefers-reduced-motion: reduce) { #hint { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="hint">R 다시 시작 · Space 일시정지</div>
+<script>
+{
+// ─────────────────────────────────────────────────────────────
+//  christmas_tree.py 를 그대로 옮긴 JavaScript 버전
+// ─────────────────────────────────────────────────────────────
+
+// random.seed(25) 대신 시드 고정 난수
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let random = mulberry32(25);
+const int = Math.trunc;                       // 파이썬 int() 와 같게 (0 쪽으로 버림)
+const mod = (a, n) => ((a % n) + n) % n;       // 파이썬 % 와 같게 (항상 양수)
+
+const RAMP = ".,-~:;=!*#$@";                   // 어두움 → 밝음
+const GROW = 8.0;                              // 트리 → 장식 → 리본 → 별 까지 걸리는 시간(초)
+const TOP = 0.78, BASE = -0.42;                // 잎 부분의 위/아래 높이
+const FLOOR = BASE - 0.2;                      // 눈 바닥 높이
+const TILT = -0.22;                            // 살짝 위에서 내려다보는 각도
+const D = 3.2;                                 // 카메라 거리
+const _L = [-0.55, 0.65, -0.55];
+const _l = Math.hypot(..._L);
+const LX = _L[0] / _l, LY = _L[1] / _l, LZ = _L[2] / _l;
+
+// 트리 크기 고정: 파이썬 세로 영상(90칸 x 80줄)과 같은 배율
+const TREE_KY = Math.min((80 - 4) / 2.1, (90 - 2) / (2.0 * 1.5)) * D;
+const TREE_COLS = 90, TREE_ROWS = 80;          // 트리가 다 들어가는 최소 칸 수
+
+function norm(x, y, z) {
+  const l = Math.sqrt(x * x + y * y + z * z) || 1.0;
+  return [x / l, y / l, z / l];
+}
+
+function radius(h) {
+  // 높이 h(0~1)에서 트리 반지름. 5단으로 층이 진 원뿔.
+  const tiers = 5;
+  const f = mod(h * tiers, 1.0);
+  return 0.6 * (1 - h) ** 0.9 * (0.6 + 0.4 * (1 - f) ** 1.3) + 0.015;
+}
+
+// 점 하나: [x, y, z, nx, ny, nz, 종류, 색, 등장시점, 위상]
+const POINTS = [];
+function add(x, y, z, n, kind, color, appear, phase = 0.0) {
+  POINTS.push([x, y, z, n[0], n[1], n[2], kind, color, appear, phase]);
+}
+
+function build() {
+  random = mulberry32(25);
+  POINTS.length = 0;
+  const H = TOP - BASE;
+  // 눈 덮인 바닥 (안쪽부터 퍼져나감)
+  for (let i = 0; i < 45; i++) {
+    const r = 0.72 * (i + 0.5) / 45;
+    const n = Math.max(8, int(r * 180));
+    for (let j = 0; j < n; j++) {
+      const a = (j + random() * 0.5) / n * 2 * Math.PI;
+      add(r * Math.cos(a), FLOOR, r * Math.sin(a), [0, 1, 0], "snow", null, 0.1 * r / 0.72);
+    }
+  }
+  // 줄기
+  for (let i = 0; i < 14; i++) {
+    const y = FLOOR + (BASE + 0.03 - FLOOR) * i / 13;
+    for (let j = 0; j < 22; j++) {
+      const a = j / 22 * 2 * Math.PI;
+      add(0.075 * Math.cos(a), y, 0.075 * Math.sin(a), [Math.cos(a), 0, Math.sin(a)], "trunk", null, 0.1 + 0.06 * i / 13);
+    }
+  }
+  // 잎 (원뿔 표면)
+  const steps = 150;
+  for (let i = 0; i < steps; i++) {
+    const h = (i + 0.5) / steps;
+    const y = BASE + h * H;
+    const r = radius(h);
+    let dr = (radius(Math.min(1, h + 0.004)) - radius(Math.max(0, h - 0.004))) / (0.008 * H);
+    dr = Math.max(-3.0, Math.min(0.5, dr));
+    const n = Math.max(6, int(r * 250));
+    const f = mod(h * 5, 1.0);
+    const tier = int(h * 5);
+    const edge = (1 - f) ** 1.6;                       // 층 끝자락일수록 1
+    for (let j = 0; j < n; j++) {
+      const a = (j + random() * 0.6) / n * 2 * Math.PI;
+      // 층 끝은 가지처럼 물결지고 살짝 아래로 처짐
+      const branch = 1 + 0.09 * edge * Math.cos(a * 9 + tier * 1.3);
+      const rr = r * branch * (0.95 + 0.08 * random());
+      const yy = y - 0.03 * edge ** 2 * Math.max(0.0, Math.cos(a * 9 + tier * 1.3));
+      // 각 층 끝자락엔 눈이 소복이 쌓임
+      const kind = ((f < 0.08 && random() < 0.7) || (h > 0.94 && random() < 0.5)) ? "cap" : "leaf";
+      add(rr * Math.cos(a), yy, rr * Math.sin(a), norm(Math.cos(a), -dr, Math.sin(a)), kind, null,
+          0.14 + 0.46 * h + 0.05 * (a / (2 * Math.PI)) + 0.02 * random());
+    }
+  }
+  // 전구 줄 (나선 두 가닥)
+  for (let strand = 0; strand < 2; strand++) {
+    const m = 220;
+    for (let k = 0; k < m; k++) {
+      const s = k / m;
+      const h = 0.04 + 0.9 * s;
+      const a = s * 2 * Math.PI * 4.5 + strand * Math.PI;
+      const r = radius(h) + 0.03;
+      add(r * Math.cos(a), BASE + h * H, r * Math.sin(a), norm(Math.cos(a), 0.4, Math.sin(a)), "light", null,
+          0.66 + 0.07 * random(), random() * 6.28);
+    }
+  }
+  // 노란 리본: 장식이 다 달린 뒤 아래에서 위로 칭칭 감김
+  {
+    const m = 1400;
+    for (let k = 0; k < m; k++) {
+      const s_ = k / m;
+      const h = 0.015 + 0.9 * s_;
+      const a = s_ * 2 * Math.PI * 4.2 + 0.4;
+      const r = radius(h) + 0.06;
+      [-0.009, 0.0, 0.009].forEach((off, j) => {     // 리본 폭(얇게)
+        add(r * Math.cos(a), BASE + h * H + off, r * Math.sin(a), norm(Math.cos(a), 0.25 + off * 8, Math.sin(a)),
+            "ribbon", null, 0.76 + 0.16 * s_, j);
+      });
+    }
+  }
+  // 오너먼트 (파스텔: 장미, 버터, 하늘, 은색, 분홍, 라벤더)
+  // 빨간(장미색) 오너먼트는 12개 중 1개 꼴로만
+  const palette = [[250, 210, 140], [150, 185, 235], [225, 225, 240], [195, 170, 240],
+                   [250, 210, 140], [150, 185, 235], [245, 170, 205], [225, 225, 240],
+                   [195, 170, 240], [250, 210, 140], [150, 185, 235], [240, 140, 150]];
+  for (let k = 0; k < 85; k++) {
+    const h = 0.03 + 0.85 * random() ** 1.1;
+    const a = random() * 2 * Math.PI;
+    const r = radius(h) + 0.02;
+    const c = palette[k % palette.length];
+    const big = k % 4 === 0 ? 0.016 : 0.011;
+    for (const [dx, dy] of [[0, 0], [big, 0], [-big, 0], [0, big * 1.3], [0, -big * 1.3]]) {
+      add(r * Math.cos(a) + dx, BASE + h * H + dy, r * Math.sin(a), norm(Math.cos(a), 0.2, Math.sin(a)), "orn", c,
+          0.66 + 0.08 * random());
+    }
+  }
+  // 지팡이 사탕 (빨강·흰 줄무늬)
+  for (let k = 0; k < 4; k++) {
+    const h = 0.12 + 0.7 * random();
+    const a = random() * 2 * Math.PI;
+    const r = radius(h) + 0.03;
+    const bx = r * Math.cos(a), by = BASE + h * H, bz = r * Math.sin(a);
+    const tx = -Math.sin(a), tz = Math.cos(a);        // 표면 접선 방향(갈고리 방향)
+    for (let i = 0; i < 14; i++) {
+      const u = i / 13;
+      let ox, oy;
+      if (u < 0.65) { ox = 0.0; oy = -0.09 + 0.14 * u / 0.65; }
+      else {
+        const q = (u - 0.65) / 0.35 * Math.PI;
+        ox = 0.025 - 0.025 * Math.cos(q); oy = 0.05 + 0.025 * Math.sin(q);
+      }
+      const c = i % 2 ? [240, 135, 145] : [252, 248, 245];
+      add(bx + tx * ox, by + oy, bz + tz * ox, norm(Math.cos(a), 0.2, Math.sin(a)), "orn", c, 0.68 + 0.06 * random());
+    }
+  }
+  // 트리 아래 선물 상자 (리본 십자 무늬)
+  const gifts = [[0.55, 0.5, 0.2, 0.16, [235, 145, 155], [255, 232, 165]],
+                 [0.56, 2.1, 0.17, 0.13, [150, 180, 235], [250, 250, 250]],
+                 [0.54, 3.7, 0.19, 0.2, [145, 205, 170], [240, 150, 165]],
+                 [0.57, 5.2, 0.15, 0.11, [245, 210, 140], [200, 175, 240]]];
+  gifts.forEach(([dist, ang, w, hgt, body, ribbon], gi) => {
+    const gx = dist * Math.cos(ang), gz = dist * Math.sin(ang);
+    const ca = Math.cos(ang + 0.5), sa = Math.sin(ang + 0.5);
+    const hw = w / 2;
+    const st = 16;
+    const faces = [[[1, 0, 0], "x"], [[-1, 0, 0], "x"], [[0, 0, 1], "z"], [[0, 0, -1], "z"], [[0, 1, 0], "y"]];
+    for (const [nrm, axis] of faces) {
+      for (let i = 0; i <= st; i++) {
+        for (let j = 0; j <= st; j++) {
+          const u = -hw + w * i / st;
+          const v = j / st;
+          let lx, ly, lz, rib;
+          if (axis === "x") { lx = nrm[0] * hw; ly = FLOOR + hgt * v; lz = u; rib = Math.abs(u) < w * 0.12; }
+          else if (axis === "z") { lx = u; ly = FLOOR + hgt * v; lz = nrm[2] * hw; rib = Math.abs(u) < w * 0.12; }
+          else {
+            const lz2 = -hw + w * v;
+            lx = u; ly = FLOOR + hgt; lz = lz2;
+            rib = Math.abs(u) < w * 0.12 || Math.abs(lz2) < w * 0.12;
+          }
+          const wx = gx + lx * ca - lz * sa;
+          const wz = gz + lx * sa + lz * ca;
+          const nx = nrm[0] * ca - nrm[2] * sa;
+          const nz = nrm[0] * sa + nrm[2] * ca;
+          add(wx, ly, wz, [nx, nrm[1], nz], "gift", rib ? ribbon : body, 0.08 + 0.03 * gi);
+        }
+      }
+    }
+    // 리본 매듭
+    for (let k = 0; k < 10; k++) {
+      const q = k / 10 * 2 * Math.PI;
+      add(gx + 0.025 * Math.cos(q) * Math.cos(ang), FLOOR + hgt + 0.015 + 0.012 * Math.abs(Math.sin(q)),
+          gz + 0.025 * Math.cos(q) * Math.sin(ang), [0, 1, 0], "gift", ribbon, 0.12 + 0.03 * gi);
+    }
+  });
+  // 별 (꼭대기, 함께 회전하는 입체 별)
+  const sy = TOP + 0.1;
+  const outer = 0.13, inner = 0.055;
+  const verts = [];
+  for (let k = 0; k < 10; k++) {
+    const ang = Math.PI / 2 + k * Math.PI / 5;
+    const rr = k % 2 === 0 ? outer : inner;
+    verts.push([rr * Math.cos(ang), rr * Math.sin(ang)]);
+  }
+  const inside = (px, py) => {
+    let c = false;
+    for (let k = 0; k < 10; k++) {
+      const [x1, y1] = verts[k], [x2, y2] = verts[(k + 1) % 10];
+      if ((y1 > py) !== (y2 > py) && px < (x2 - x1) * (py - y1) / (y2 - y1) + x1) c = !c;
+    }
+    return c;
+  };
+  const g = 26;
+  for (let ix = 0; ix < g; ix++) {
+    for (let iy = 0; iy < g; iy++) {
+      const px = -outer + 2 * outer * (ix + 0.5) / g;
+      const py = -outer + 2 * outer * (iy + 0.5) / g;
+      if (inside(px, py)) {
+        const d = Math.hypot(px, py) / outer;
+        // 두께가 있는 입체 별 (옆으로 돌아도 보이게)
+        for (const [zz, nz] of [[-0.04, -1], [-0.013, -0.3], [0.013, 0.3], [0.04, 1]]) {
+          add(px, sy + py, zz * (1 - 0.5 * d), norm(px * 2, py * 2, nz), "star", null, 0.93 + 0.06 * d);
+        }
+      }
+    }
+  }
+}
+
+function smooth(x) {
+  x = Math.max(0.0, Math.min(1.0, x));
+  return x * x * (3 - 2 * x);
+}
+const lerpCol = (c, k) => [int(c[0] * k), int(c[1] * k), int(c[2] * k)];
+
+// ─────────────────────────── 화면 ───────────────────────────
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
+let vw = 0, vh = 0, fontPx = 12, charW = 7, lineH = 14, COLS = 0, ROWS = 0;
+
+function layout() {
+  vw = window.innerWidth; vh = window.innerHeight;
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  cv.width = Math.round(vw * dpr); cv.height = Math.round(vh * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // 트리 크기는 고정(12px 글자). 창이 트리보다 작을 때만 글자를 줄여 트리가 잘리지 않게 함
+  fontPx = 12;
+  ctx.font = `${fontPx}px ${FONT}`;
+  let ratio = (ctx.measureText("M").width || fontPx * 0.6) / fontPx;
+  const fit = Math.min(vw / (TREE_COLS * ratio), vh / (TREE_ROWS * ratio * 2));
+  if (fit < fontPx) fontPx = Math.max(4, fit);
+  ctx.font = `${fontPx}px ${FONT}`;
+  ctx.textBaseline = "top";
+  charW = ctx.measureText("M").width || fontPx * 0.6;
+  lineH = charW * 2;                                  // 글자 칸 가로:세로 = 1:2 (파이썬 터미널과 같게)
+  COLS = Math.max(10, Math.floor(vw / charW));
+  ROWS = Math.max(10, Math.floor(vh / lineH)) + 1;    // render 는 rows-1 줄을 그림
+}
+
+// ─────────────────────────── render ───────────────────────────
+function render(t, angle, cols, rows, flakes) {
+  const W = cols, Hh = rows - 1;
+  const size = W * Hh;
+  const zb = new Float32Array(size);
+  const chars = new Array(size).fill(" ");
+  const cols_ = new Array(size).fill(null);
+
+  // 트리 배율 고정, 화면 가운데에 배치
+  const ky = TREE_KY;
+  const kx = ky * 2.0;
+  const cx = W / 2;
+  const cy = Hh / 2 - 2;
+  const yc = (TOP + 0.24 + FLOOR) / 2;
+
+  const p = t / GROW;
+  const cA = Math.cos(angle), sA = Math.sin(angle);
+  const cT = Math.cos(TILT), sT = Math.sin(TILT);
+
+  for (const [x, y, z, nx, ny, nz, kind, color, appear, phase] of POINTS) {
+    if (p < appear) continue;
+    const x1 = x * cA + z * sA;
+    const z1 = -x * sA + z * cA;
+    const y2 = y * cT - z1 * sT;
+    const z2 = y * sT + z1 * cT;
+    const ooz = 1.0 / (z2 + D);
+    const sx = int(cx + x1 * kx * ooz);
+    const sy = int(cy - (y2 - yc) * ky * ooz);
+    if (sx < 0 || sx >= W || sy < 0 || sy >= Hh) continue;
+    const idx = sy * W + sx;
+    if (ooz <= zb[idx]) continue;
+    zb[idx] = ooz;
+
+    const n1x = nx * cA + nz * sA;
+    const n1z = -nx * sA + nz * cA;
+    const n2y = ny * cT - n1z * sT;
+    const n2z = ny * sT + n1z * cT;
+    let lum = n1x * LX + n2y * LY + n2z * LZ;
+    if (kind === "star") lum = Math.abs(lum);
+    const l01 = Math.max(0.0, Math.min(1.0, (lum + 0.35) / 1.35));
+
+    const fresh = p - appear < 0.025;                // 막 생겨난 점은 하얗게 반짝
+    if (fresh) { chars[idx] = "*"; cols_[idx] = [255, 252, 235]; continue; }
+
+    // 색은 은은한 파스텔 톤 (어두운 면도 너무 까맣지 않게)
+    if (kind === "leaf") {
+      chars[idx] = RAMP[int(l01 * (RAMP.length - 1))];
+      cols_[idx] = [int(38 + 82 * l01), int(92 + 118 * l01), int(68 + 72 * l01)];
+    } else if (kind === "cap") {
+      chars[idx] = "~=*#@"[int(l01 * 4.99)];
+      cols_[idx] = [int(205 + 45 * l01), int(215 + 37 * l01), int(238 + 17 * l01)];
+    } else if (kind === "ribbon") {
+      // 노란 리본: 가운데 줄이 반짝이며 띠처럼 보이게
+      const edge = phase === 0 || phase === 2;
+      chars[idx] = edge ? (l01 < 0.4 ? "-" : "=") : "=#@"[int(l01 * 2.99)];
+      const shine = 0.12 * Math.max(0.0, Math.sin(t * 3 - y * 6));
+      const k = Math.min(1.0, 0.62 + 0.38 * l01 + shine);
+      cols_[idx] = [int(255 * k), int(226 * k), int(140 * k)];
+    } else if (kind === "gift") {
+      chars[idx] = "=#%@"[int(l01 * 3.99)];
+      cols_[idx] = lerpCol(color, 0.55 + 0.45 * l01);
+    } else if (kind === "snow") {
+      chars[idx] = Math.random() > 0.02 ? ".,:;~"[int(l01 * 4.99)] : "*";
+      const v = int(170 + 75 * l01);
+      cols_[idx] = [v, v + 4, Math.min(255, v + 16)];
+    } else if (kind === "trunk") {
+      chars[idx] = "|#H"[int(l01 * 2.99)];
+      cols_[idx] = [int(125 + 50 * l01), int(95 + 35 * l01), int(80 + 25 * l01)];
+    } else if (kind === "light") {
+      const tw = 0.5 + 0.5 * Math.sin(t * 5 + phase);
+      chars[idx] = "o*@"[int(tw * 2.99)];
+      const warm = [[255, 228, 160], [255, 175, 165], [175, 215, 245], [255, 245, 215]];
+      const base = warm[int(phase * 10) % 4];
+      cols_[idx] = lerpCol(base, 0.6 + 0.4 * tw);
+    } else if (kind === "orn") {
+      if (l01 > 0.86) {                                // 빛 받는 쪽 반짝 하이라이트
+        chars[idx] = "@";
+        cols_[idx] = color.map((v) => int(v * 0.5 + 127));
+      } else {
+        chars[idx] = l01 < 0.55 ? "o" : "@";
+        cols_[idx] = lerpCol(color, 0.6 + 0.4 * l01);
+      }
+    } else if (kind === "star") {
+      chars[idx] = "*#$@"[int(l01 * 3.99)];
+      const glow = 0.75 + 0.25 * (0.5 + 0.5 * Math.sin(t * 3));
+      cols_[idx] = lerpCol([255, 228, 150], Math.min(1.0, (0.6 + 0.4 * l01) * glow + 0.1));
+    }
+    if (kind !== "star" && kind !== "snow") {
+      // 뒤쪽은 살짝 어둡게 → 입체감
+      const df = 0.6 + 0.4 * Math.max(0.0, Math.min(1.0, (0.7 - z2) / 1.4));
+      cols_[idx] = lerpCol(cols_[idx], df);
+    }
+  }
+
+  // 별 빛줄기 + 주변 반짝임
+  if (p > 1.0) {
+    const sy0 = (TOP + 0.1) * cT;
+    const ooz = 1.0 / ((TOP + 0.1) * sT + D);
+    const scy = int(cy - (sy0 - yc) * ky * ooz);
+    const scx = int(cx);
+    const pulse = 0.5 + 0.5 * Math.sin(t * 2.5);
+    const star_w = int(0.15 * kx * ooz) + 1;          // 별 반폭(칸)
+    const star_h = int(0.15 * ky * ooz) + 1;          // 별 반높이(줄)
+    const rays = [[1, 0, "-"], [-1, 0, "-"], [0, -1, "|"],
+                  [1, -1, "/"], [-1, -1, "\\"], [1, 1, "\\"], [-1, 1, "/"]];
+    for (const [dx, dy, ch] of rays) {
+      let ln, x0, y0;
+      if (dy === 0) { ln = 3 + int(2 * pulse); x0 = star_w + 1; y0 = 0; }
+      else if (dx === 0) { ln = 2 + int(pulse * 1.5); x0 = 0; y0 = star_h + 1; }
+      else { ln = 1 + int(pulse * 1.5); x0 = star_w; y0 = star_h; }
+      for (let i = 0; i < ln; i++) {
+        const px = scx + dx * (x0 + i * (dy ? 2 : 1));
+        const py = scy + dy * (y0 + i);
+        if (px >= 0 && px < W && py >= 0 && py < Hh && chars[py * W + px] === " ") {
+          const fade = 1 - i / (ln + 0.5);
+          chars[py * W + px] = fade > 0.4 ? ch : ".";
+          cols_[py * W + px] = lerpCol([255, 236, 185], 0.35 + 0.65 * fade);
+        }
+      }
+    }
+    for (let k = 0; k < 6; k++) {
+      const a = t * 0.8 + k * Math.PI / 3;
+      const rr = 0.22 + 0.03 * Math.sin(t * 4 + k);
+      const px = int(cx + Math.cos(a) * rr * kx * ooz);
+      const py = int(scy + Math.sin(a) * rr * ky * ooz);
+      if (px >= 0 && px < W && py >= 0 && py < Hh && chars[py * W + px] === " ") {
+        if (Math.sin(t * 6 + k * 2) > 0) {
+          chars[py * W + px] = k % 2 ? "+" : ".";
+          cols_[py * W + px] = [255, 240, 195];
+        }
+      }
+    }
+  }
+
+  // 뒤쪽 눈 (빈 칸에만)
+  for (const f of flakes) {
+    if (f[4]) continue;
+    const fx = mod(int(f[0] * W), W), fy = int(f[1] * Hh);
+    if (fy >= 0 && fy < Hh) {
+      const idx = fy * W + fx;
+      if (chars[idx] === " ") {
+        chars[idx] = f[3];
+        const v = 120 + int(110 * f[2] / 0.14);
+        cols_[idx] = [v, v + 8, Math.min(255, v + 25)];
+      }
+    }
+  }
+
+  // 앞쪽 큰 눈 (트리 위로도 지나감)
+  for (const f of flakes) {
+    if (!f[4]) continue;
+    const fx = mod(int(f[0] * W), W), fy = int(f[1] * Hh);
+    if (fy >= 0 && fy < Hh) {
+      const idx = fy * W + fx;
+      chars[idx] = f[3];
+      cols_[idx] = [255, 255, 255];
+    }
+  }
+
+  // 메시지 + 아이디
+  const msg = "Merry Christmas!";
+  const tag = "@Hosie_Zero";
+  if (p > 1.0) {
+    // 트리 바닥 바로 아래
+    const fz = -0.72;
+    const floor_front = cy - (FLOOR * cT - fz * sT - yc) * ky / (FLOOR * sT + fz * cT + D);
+    const row = Math.min(Hh - 2, int(floor_front) + 2);
+    const mcol = [[240, 150, 160], [150, 210, 175], [250, 215, 140]];
+    const shown = Math.min(msg.length, int((t - GROW) * 10));
+    let start = Math.floor((W - msg.length) / 2);
+    for (let k = 0; k < shown; k++) {
+      if (start + k >= 0 && start + k < W && msg[k] !== " " && row >= 0) {
+        const idx = row * W + start + k;
+        chars[idx] = msg[k];
+        cols_[idx] = mcol[(k + int(t * 3)) % 3];
+      }
+    }
+    const tshown = Math.min(tag.length, Math.max(0, int((t - GROW - 1.8) * 10)));
+    start = Math.floor((W - tag.length) / 2);
+    for (let k = 0; k < tshown; k++) {
+      if (start + k >= 0 && start + k < W && row + 1 < Hh && row + 1 >= 0) {
+        const idx = (row + 1) * W + start + k;
+        chars[idx] = tag[k];
+        cols_[idx] = [200, 185, 240];
+      }
+    }
+  }
+  return { W, Hh, chars, cols_ };
+}
+
+// 파이썬은 문자열로 터미널에 출력 → 여기선 캔버스에 글자 단위로 그림
+function draw(frame) {
+  const { W, Hh, chars, cols_ } = frame;
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, vw, vh);
+  const ox = (vw - W * charW) / 2, oy = (vh - Hh * lineH) / 2;
+  let last = "";
+  for (let r = 0; r < Hh; r++) {
+    for (let c = 0; c < W; c++) {
+      const i = r * W + c;
+      const ch = chars[i];
+      if (ch === " ") continue;
+      const col = cols_[i] || [200, 200, 200];
+      const s = `rgb(${col[0]},${col[1]},${col[2]})`;
+      if (s !== last) { ctx.fillStyle = s; last = s; }
+      ctx.fillText(ch, ox + c * charW, oy + r * lineH + (lineH - fontPx) / 2);
+    }
+  }
+}
+
+// 눈: 화면 넓이에 맞춰 개수가 바뀜 (파이썬은 90x80 화면 기준 220 + 35개)
+function makeFlakes() {
+  const area = (COLS * ROWS) / (90 * 80);
+  const nb = Math.round(220 * area), nf = Math.round(35 * area);
+  const pick = (s) => s[Math.floor(Math.random() * s.length)];
+  const back = Array.from({ length: nb }, () => [Math.random(), Math.random(), 0.03 + 0.11 * Math.random(), pick("..'',*"), false]);
+  const front = Array.from({ length: nf }, () => [Math.random(), Math.random(), 0.14 + 0.08 * Math.random(), pick("**o"), true]);
+  return back.concat(front);
+}
+function moveFlakes(flakes, t, dt) {
+  for (const f of flakes) {
+    f[1] += f[2] * dt;
+    f[0] += (0.012 * Math.sin(t * 0.7 + f[2] * 60) + 0.004) * dt;
+    if (f[1] > 1) { f[1] = 0.0; f[0] = Math.random(); }
+  }
+}
+
+// ─────────────────────────── main ───────────────────────────
+build();
+layout();
+let flakes = makeFlakes();
+let t = 0, angle = -0.6, prev = performance.now(), paused = false;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.1, (now - prev) / 1000);
+  prev = now;
+  if (!paused) {
+    t += dt;
+    const speed = 0.35 + 1.0 * smooth((t - GROW * 0.8) / 2.0);   // 다 자라면 빨라짐
+    angle += speed * dt;
+    moveFlakes(flakes, t, dt);
+  }
+  draw(render(t, angle, COLS, ROWS, flakes));
+}
+requestAnimationFrame(loop);
+
+window.addEventListener("resize", () => {
+  const before = COLS * ROWS;
+  layout();
+  if (Math.abs(COLS * ROWS - before) > before * 0.1) flakes = makeFlakes();
+});
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space") { e.preventDefault(); paused = !paused; }
+  else if (e.key === "r" || e.key === "R") { t = 0; angle = -0.6; }
+});
+setTimeout(() => { document.getElementById("hint").style.opacity = "0"; }, 4000);
+}
+</script>
+</body>
+</html>
